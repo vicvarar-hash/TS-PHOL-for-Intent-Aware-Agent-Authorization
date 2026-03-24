@@ -4,11 +4,12 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from app.models import AuthRequest
 from authorization.semantic_matcher import SemanticSimilarityMatcher
 from authorization.llm_reasoner import LLMReasoningMatcher
-from authorization.tsphol_engine import TSPholeEngine
+from authorization.tsphol_engine import TSPHOLEngine
 from dataset_connector.github_loader import load_dataset, normalize_dataset
 import pandas as pd
 from typing import Dict, Any
 from dotenv import load_dotenv
+from evaluation.experiment_runner import ExperimentRunner
 
 load_dotenv()
 
@@ -31,6 +32,17 @@ mock_policy = {
     "get_issue": ["github_official.get_issue", "github_official.read_issue"]
 }
 # We will instantiate TS-PHOL dynamically in run_experiment
+
+
+@app.get("/config/keys")
+def get_env_keys():
+    """Return keys stored in .env for auto-loading in the UI (Internal/Dev only)."""
+    import os
+    return {
+        "openai": os.getenv("OPENAI_API_KEY", ""),
+        "gemini": os.getenv("GEMINI_API_KEY", ""),
+        "anthropic": os.getenv("ANTHROPIC_API_KEY", "")
+    }
 
 
 @app.get("/")
@@ -58,7 +70,7 @@ def run_experiment(payload: Dict[str, Any]):
     policy_rules = payload.get("policy_rules", mock_policy)
     
     # Instantiate the engine with the provided or default policy
-    dynamic_tsphol = TSPholeEngine(policy_rules=policy_rules)
+    dynamic_tsphol = TSPHOLEngine(policy_rules=policy_rules)
     
     # 1. Load data
     records = load_dataset(complexity, dataset_type)
@@ -105,7 +117,10 @@ def run_experiment(payload: Dict[str, Any]):
             "llm_logs": llm_res.execution_logs,
             "tsphol_decision": tsphol_res.decision,
             "tsphol_reasoning": tsphol_res.reasoning,
-            "tsphol_logs": tsphol_res.execution_logs
+            "tsphol_logs": tsphol_res.execution_logs,
+            "tsphol_predicates": [p.dict() for p in tsphol_res.predicates] if tsphol_res.predicates else [],
+            "tsphol_proof": tsphol_res.proof.dict() if tsphol_res.proof else None,
+            "tsphol_layers": tsphol_res.decision_layers
         })
         
     # 3. Calculate metrics (Mock logic for UI visualization)
@@ -147,7 +162,7 @@ def stream_experiment(payload: Dict[str, Any]):
         sample_size = payload.get("sample_size", 10)
         policy_rules = payload.get("policy_rules", {})
         
-        dynamic_tsphol = TSPholeEngine(policy_rules)
+        dynamic_tsphol = TSPHOLEngine(policy_rules)
         semsim_matcher = SemanticSimilarityMatcher()
         llm_matcher = LLMReasoningMatcher()
         
@@ -197,7 +212,10 @@ def stream_experiment(payload: Dict[str, Any]):
                 "llm_logs": llm_res.execution_logs,
                 "tsphol_decision": tsphol_res.decision,
                 "tsphol_reasoning": tsphol_res.reasoning,
-                "tsphol_logs": tsphol_res.execution_logs
+                "tsphol_logs": tsphol_res.execution_logs,
+                "tsphol_predicates": [p.dict() for p in tsphol_res.predicates] if tsphol_res.predicates else [],
+                "tsphol_proof": tsphol_res.proof.dict() if tsphol_res.proof else None,
+                "tsphol_layers": tsphol_res.decision_layers
             }
             results.append(res_dict)
             yield json.dumps({"type": "trace", "data": res_dict}) + "\n"
@@ -235,6 +253,32 @@ def stream_experiment(payload: Dict[str, Any]):
         yield json.dumps({"type": "finish", "metrics": metrics, "raw_results": results}) + "\n"
         
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")
+
+
+@app.post("/experiment/comprehensive")
+def run_comprehensive_experiment(payload: Dict[str, Any]):
+    """
+    Run a full evaluation across all baseline modes (RBAC, Heuristic, TS-PHOL)
+    and compute research metrics (IAA, OPR, TCR).
+    """
+    complexity = payload.get("complexity", 1)
+    dataset_type = payload.get("dataset_type", "ASTRA")
+    provider = payload.get("provider", "openai").lower()
+    api_key = payload.get("api_key", None)
+    sample_size = payload.get("sample_size", 10)
+    policy_rules = payload.get("policy_rules", None)
+    semsim_threshold = payload.get("semsim_threshold", 0.8)
+    
+    runner = ExperimentRunner(provider=provider, api_key=api_key)
+    results = runner.run_comprehensive_experiment(
+        complexity=complexity,
+        dataset_type=dataset_type,
+        sample_size=sample_size,
+        policy_rules=policy_rules,
+        semsim_threshold=semsim_threshold
+    )
+    
+    return results
 
 
 @app.post("/experiment/explain")

@@ -1,15 +1,15 @@
-from app.models import AuthRequest, AuthResponse, TaskIntent
+from app.models import AuthRequest, AuthResponse, TaskIntent, Predicate, ProofStep, ProofObject
+from typing import List, Dict, Any, Tuple
 
-class TSPholeEngine:
+class TSPHOLEngine:
     def __init__(self, policy_rules: dict = None):
         """
         policy_rules maps abstract actions to allowed concrete tool names.
         e.g., {"search_issues": ["github_official.search_issues"]}
         """
-        import os
         self.policy_rules = policy_rules or {}
 
-    def parse_intent(self, task_text: str, provider: str, api_key: str) -> TaskIntent:
+    def parse_intent(self, task_text: str, provider: str, api_key: str) -> Tuple[TaskIntent, Dict[str, Any]]:
         if not api_key:
             # Mock the parsing for UI Prototype
             return TaskIntent(goal="mock_goal", domain="github", required_actions=["search_issues"]), {"prompt": "mock", "completion": "mock"}
@@ -98,50 +98,143 @@ Expected JSON format:
              if provider == "openai": api_key = os.getenv("OPENAI_API_KEY")
              elif provider == "gemini": api_key = os.getenv("GEMINI_API_KEY")
              elif provider == "anthropic": api_key = os.getenv("ANTHROPIC_API_KEY")
-             
-        # Stage 1: Task Semantic Parsing
+
+        # Stage 1: Build Baseline Predicates
+        predicates = self._build_baseline_predicates()
+        
+        # Stage 2: Task Semantic Parsing & Intent Grounding
         try:
             intent, logs = self.parse_intent(request.task_text, provider, api_key)
+            intent_predicates = self._ground_intent(intent)
+            predicates.extend(intent_predicates)
         except Exception as e:
             return AuthResponse(decision="DENY", reasoning=f"Failed to parse intent: {e}", matcher_type="TS-PHOL", execution_logs={"prompt": "error", "completion": str(e)})
 
-        # Stage 2 & 3: Policy Validation & Action Graph Check
-        # For this prototype, we check if all requested tools are mapped in the valid actions 
-        # based on our global policy rules for the extracted domain/actions
+        # Stage 3: Tool Alignment Check
+        alignment_results, alignment_predicates = self._check_tool_alignment(request.requested_tools, intent)
+        predicates.extend(alignment_predicates)
+
+        # Stage 4: Proof Generation
+        proof = self._build_proof(intent, request.requested_tools, alignment_results)
         
-        # Build authorized tool list based on the parsed abstract actions
-        authorized_tools = set()
+        # Stage 5: Finalize Decision
+        return self._finalize_decision(intent, alignment_results, predicates, proof, logs)
+
+    def _build_baseline_predicates(self) -> List[Predicate]:
+        """Establishes grounding predicates from the policy configuration."""
+        preds = []
+        for capability, tools in self.policy_rules.items():
+            for tool in tools:
+                preds.append(Predicate(name="can_perform", args=[capability, tool], source="policy", stratum=0))
+        return preds
+
+    def _ground_intent(self, intent: TaskIntent) -> List[Predicate]:
+        """Converts parsed intent into formal grounding predicates."""
+        preds = [Predicate(name="intent_goal", args=[intent.goal], source="llm_parser", stratum=1)]
         for action in intent.required_actions:
-            if action in self.policy_rules:
-                authorized_tools.update(self.policy_rules[action])
-        
-        # Stage 4: Runtime Authorization
-        # If the requested tools are not in the generated graph of authorized tools, DENY.
-        validation_steps = []
-        validation_passed = True
-        deny_reason = ""
-        
-        for tool in request.requested_tools:
-            # We enforce a strict subset check. For an MVP without complex custom graph logic,
-            # TS-PHOL policy validation is demonstrated via subset mapping.
-            # (In production, this would validate temporal execution order in a DAG)
-            tool_found = False
+            preds.append(Predicate(name="requires", args=["task", action], source="llm_parser", stratum=1))
+        return preds
+
+    def _check_tool_alignment(self, requested_tools: List[str], intent: TaskIntent) -> Tuple[Dict[str, Any], List[Predicate]]:
+        """Validates requested tools against the grounded intent."""
+        results = {}
+        preds = []
+        for tool in requested_tools:
+            matched_capability = None
             for action in intent.required_actions:
-                 if action in self.policy_rules and (tool in self.policy_rules[action] or "*" in self.policy_rules[action]):
-                     tool_found = True
-                     validation_steps.append(f"[\u2713] Tool '{tool}' successfully mapped to authorized capability '{action}'.")
-                     break
-                     
-            if not tool_found:
-                validation_passed = False
-                deny_reason = f"Tool '{tool}' violates strict TS-PHOL policy workflow. It does not exist in any of the authorized capabilities: {intent.required_actions}"
+                if action in self.policy_rules and (tool in self.policy_rules[action] or "*" in self.policy_rules[action]):
+                    matched_capability = action
+                    break
+            
+            if matched_capability:
+                results[tool] = {"passed": True, "capability": matched_capability}
+                preds.append(Predicate(name="aligns", args=[tool, matched_capability], confidence=1.0, stratum=2))
+                preds.append(Predicate(name="authorize", args=[tool, "task"], confidence=1.0, stratum=3))
+            else:
+                results[tool] = {"passed": False, "capability": None}
+                preds.append(Predicate(name="violates", args=[tool, "task"], confidence=1.0, stratum=2))
+        return results, preds
+
+    def _build_proof(self, intent: TaskIntent, requested_tools: List[str], alignment_results: Dict[str, Any]) -> ProofObject:
+        """Generates a structured proof for the decision."""
+        steps = []
+        overall_passed = True
+        
+        # Step 1: Goal Grounding
+        steps.append(ProofStep(
+            step_id="PS_01",
+            rule="Goal_Grounding",
+            antecedents=["task_text"],
+            conclusion=f"intent_goal('{intent.goal}')",
+            passed=True
+        ))
+
+        # Step 2: Capability Extraction
+        for i, action in enumerate(intent.required_actions):
+            steps.append(ProofStep(
+                step_id=f"PS_02_{i}",
+                rule="Capability_Extraction",
+                antecedents=[f"intent_goal('{intent.goal}')"],
+                conclusion=f"requires(task, '{action}')",
+                passed=True
+            ))
+
+        # Step 3: Tool Alignment
+        for i, tool in enumerate(requested_tools):
+            res = alignment_results[tool]
+            if res["passed"]:
+                steps.append(ProofStep(
+                    step_id=f"PS_03_{i}",
+                    rule="Policy_Alignment",
+                    antecedents=[f"requires(task, '{res['capability']}')", f"can_perform('{res['capability']}', '{tool}')"],
+                    conclusion=f"authorize('{tool}', task)",
+                    passed=True
+                ))
+            else:
+                overall_passed = False
+                steps.append(ProofStep(
+                    step_id=f"PS_03_{i}",
+                    rule="Policy_Alignment",
+                    antecedents=[f"requires(task, Any)"],
+                    conclusion=f"NOT authorize('{tool}', task)",
+                    passed=False
+                ))
+
+        return ProofObject(
+            goal=f"Authorize request for {len(requested_tools)} tools",
+            premises=[f"task_text", "policy_rules"],
+            steps=steps,
+            decision="ALLOW" if overall_passed else "DENY"
+        )
+
+    def _finalize_decision(self, intent: TaskIntent, alignment_results: Dict[str, Any], predicates: List[Predicate], proof: ProofObject, logs: Dict[str, Any]) -> AuthResponse:
+        """Synthesizes the reasoning results into a layered AuthResponse."""
+        validation_passed = all(r["passed"] for r in alignment_results.values())
+        
+        validation_steps = []
+        for tool, res in alignment_results.items():
+            if res["passed"]:
+                validation_steps.append(f"[\u2713] Tool '{tool}' successfully mapped to authorized capability '{res['capability']}'.")
+            else:
                 validation_steps.append(f"[\u2717] Tool '{tool}' FAILED to map to the allowed capabilities: {intent.required_actions}.")
-                break
-                
+
         logs["validation_trace"] = "\n".join(validation_steps)
         logs["required_capabilities"] = intent.required_actions
         
-        if not validation_passed:
-            return AuthResponse(decision="DENY", reasoning=deny_reason, matcher_type="TS-PHOL", execution_logs=logs)
-            
-        return AuthResponse(decision="ALLOW", reasoning=f"Tools strictly match allowed policy graph for actions: {intent.required_actions}", matcher_type="TS-PHOL", execution_logs=logs)
+        decision = "ALLOW" if validation_passed else "DENY"
+        reasoning = f"Tools strictly match allowed policy graph for actions: {intent.required_actions}" if validation_passed else f"One or more tools violate strict TS-PHOL policy workflow."
+
+        return AuthResponse(
+            decision=decision,
+            reasoning=reasoning,
+            matcher_type="TS-PHOL",
+            execution_logs=logs,
+            predicates=predicates,
+            proof=proof,
+            decision_layers={
+                "layer0_baseline": [p.dict() for p in predicates if p.stratum == 0],
+                "layer1_intent": [p.dict() for p in predicates if p.stratum == 1],
+                "layer2_alignment": [p.dict() for p in predicates if p.stratum == 2],
+                "layer3_authorization": [p.dict() for p in predicates if p.stratum == 3]
+            }
+        )
