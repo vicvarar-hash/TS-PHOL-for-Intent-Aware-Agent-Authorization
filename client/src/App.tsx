@@ -35,20 +35,6 @@ export default function App() {
       .catch(console.error);
   }, [complexity, datasetType]);
 
-  useEffect(() => {
-    // Auto-load project keys if user hasn't typed anything
-    fetch("http://localhost:8000/config/keys")
-      .then(res => res.json())
-      .then(keys => {
-        if (keys[provider]) {
-          setApiKey(keys[provider]);
-        } else {
-          setApiKey("");
-        }
-      })
-      .catch(console.error);
-  }, [provider]);
-
   const runExperiment = async (usePrevious = false) => {
     setLoading(true);
     setResults(null);
@@ -1124,102 +1110,6 @@ export default function App() {
                   </div>
                 </div>
               </div>
-
-              {/* [NEW] TS-PHOL Iteration 1 Artifacts */}
-              {selectedTrace.tsphol_predicates && (
-                <div className="space-y-6 pt-4 animate-in fade-in slide-in-from-bottom-4 duration-700">
-                  <div className="h-[1px] bg-gradient-to-r from-transparent via-[#1E293B] to-transparent" />
-                  
-                  <div className="flex items-center gap-3">
-                    <BrainCircuit className="w-5 h-5 text-[#818CF8]" />
-                    <h3 className="text-sm font-bold text-[#E2E8F0] tracking-tight">TS-PHOL Symbolic Reasoning Artifacts</h3>
-                  </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    {/* Predicates Section */}
-                    <div className="bg-[#0A0D17]/60 border border-[#1E293B] rounded-2xl overflow-hidden shadow-xl">
-                      <div className="px-5 py-3 border-b border-[#1E293B] bg-[#101524]/50 flex items-center justify-between">
-                        <span className="text-[10px] uppercase tracking-widest text-[#64748B] font-bold">Symbolic Predicates</span>
-                        <span className="text-[10px] font-mono text-[#4F46E5] bg-[#4F46E5]/10 px-2 py-0.5 rounded border border-[#4F46E5]/20">{selectedTrace.tsphol_predicates.length} active</span>
-                      </div>
-                      <div className="p-4 max-h-64 overflow-y-auto custom-scrollbar space-y-2">
-                        {selectedTrace.tsphol_predicates.map((p: any, i: number) => (
-                          <div key={i} className="flex items-center gap-3 p-2 bg-[#06080F] border border-[#1A2035] rounded-lg group hover:border-[#4F46E5]/30 transition-colors">
-                            <div className={`w-1.5 h-1.5 rounded-full ${p.stratum === 0 ? 'bg-[#94A3B8]' : p.stratum === 1 ? 'bg-[#818CF8]' : p.stratum === 2 ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
-                            <code className="text-[11px] font-mono text-[#E2E8F0]">
-                              <span className="text-[#818CF8]">{p.name}</span>
-                              <span className="text-[#64748B]">(</span>
-                              {p.args.join(', ')}
-                              <span className="text-[#64748B]">)</span>
-                            </code>
-                            {p.confidence !== undefined && (
-                              <div className="ml-auto text-[10px] font-mono text-[#64748B]">p={p.confidence.toFixed(1)}</div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Proof Trace Section */}
-                    {selectedTrace.tsphol_proof && (
-                      <div className="bg-[#0A0D17]/60 border border-[#1E293B] rounded-2xl overflow-hidden shadow-xl">
-                        <div className="px-5 py-3 border-b border-[#1E293B] bg-[#101524]/50 flex items-center justify-between">
-                          <span className="text-[10px] uppercase tracking-widest text-[#64748B] font-bold">Inference Proof Graph</span>
-                          <span className={`text-[10px] uppercase tracking-widest font-black ${selectedTrace.tsphol_proof.decision === 'ALLOW' ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                            {selectedTrace.tsphol_proof.decision}
-                          </span>
-                        </div>
-                        <div className="p-4 max-h-64 overflow-y-auto custom-scrollbar space-y-4">
-                          {selectedTrace.tsphol_proof.steps.map((step: any, i: number) => (
-                             <div key={i} className={`relative pl-8 pb-4 border-l ${i === selectedTrace.tsphol_proof.steps.length - 1 ? 'border-transparent' : 'border-[#1E293B]'}`}>
-                               <div className={`absolute -left-1.5 top-0 w-3 h-3 rounded-full border-2 bg-[#06080F] ${step.passed ? 'border-[#10B981]' : 'border-[#EF4444]'}`} />
-                               <div className="space-y-1">
-                                 <div className="flex items-center justify-between">
-                                   <span className="text-[9px] uppercase tracking-tighter text-[#64748B] font-bold">{step.rule}</span>
-                                   <span className="text-[9px] font-mono text-[#334155]">{step.step_id}</span>
-                                 </div>
-                                 <div className="text-[11px] font-mono text-[#94A3B8]">
-                                   {step.antecedents.join(' \u2227 ')} \u2192 <span className="text-[#E2E8F0] font-bold">{step.conclusion}</span>
-                                 </div>
-                               </div>
-                             </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Layered Reasoning Visualization */}
-                  {selectedTrace.tsphol_layers && (
-                    <div className="bg-[#0A0D17]/40 border border-[#1E293B]/50 rounded-2xl p-6">
-                      <div className="text-[10px] uppercase tracking-[0.2em] text-[#64748B] mb-6 font-black text-center">Stratified Decision Synthesis</div>
-                      <div className="flex flex-col md:flex-row items-stretch justify-between gap-4">
-                        {[
-                          { id: 'layer0_baseline', label: 'Layer 0: Grounding', color: 'bg-[#94A3B8]', border: 'border-[#94A3B8]/30' },
-                          { id: 'layer1_intent', label: 'Layer 1: Intent', color: 'bg-[#818CF8]', border: 'border-[#818CF8]/30' },
-                          { id: 'layer2_alignment', label: 'Layer 2: Alignment', color: 'bg-[#10B981]', border: 'border-[#10B981]/30' },
-                          { id: 'layer3_authorization', label: 'Layer 3: Decision', color: 'bg-[#F59E0B]', border: 'border-[#F59E0B]/30' },
-                        ].map((layer) => (
-                          <div key={layer.id} className={`flex-1 p-4 rounded-xl border ${layer.border} bg-[#101524]/30 space-y-3 relative group overflow-hidden`}>
-                             <div className={`absolute top-0 left-0 w-1 h-full ${layer.color}`} />
-                             <div className="text-[9px] uppercase tracking-widest font-bold text-[#E2E8F0]">{layer.label}</div>
-                             <div className="flex flex-wrap gap-1.5">
-                                {selectedTrace.tsphol_layers[layer.id]?.map((p: any, pi: number) => (
-                                   <span key={pi} className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-[#06080F] text-[#94A3B8] border border-[#1E293B] group-hover:border-[#4F46E5]/40 transition-colors">
-                                     {p.name}
-                                   </span>
-                                ))}
-                                {(!selectedTrace.tsphol_layers[layer.id] || selectedTrace.tsphol_layers[layer.id].length === 0) && (
-                                   <span className="text-[8px] font-mono text-[#334155]">No predicates</span>
-                                )}
-                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </>
           )}
 
